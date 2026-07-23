@@ -715,4 +715,3 @@ function formatTitle() {
         textElement.setFontSize(0, dashIndex - 1, 30);
     }
 }
-

@@ -1,0 +1,28 @@
+{
+  "name": "template-macros",
+  "version": "1.0.0",
+  "description": "",
+  "main": "current.js",
+  "scripts": {
+    "push": "clasp push",
+    "pull": "clasp pull",
+    "login": "clasp login",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DanCard/template-macros.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/DanCard/template-macros/issues"
+  },
+  "homepage": "https://github.com/DanCard/template-macros#readme",
+  "devDependencies": {
+    "@google/clasp": "^3.3.0",
+    "@types/google-apps-script": "^2.0.8"
+  }
+}
