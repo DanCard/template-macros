@@ -116,7 +116,7 @@ function autoRenameAndFormat(e) {
     }
 
     // Get the current date
-    var dateStr = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), '  -  EEE d MMM yy  h:mm aaa');
+    var dateStr = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), '  -  yyMMdd');
     doc.setName(dateStr);
     var body = doc.getBody();
     var paragraph = body.insertParagraph(0, dateStr);
@@ -161,81 +161,52 @@ function formatAndSetTitle(e) {
   }
 
   const textElement = firstParagraph.editAsText();
-  const textString = textElement.getText();
+  let textString = textElement.getText();
 
-  // 1. Identify the Delimiter and Split Point
-  const delimiterRegex = /[?!-]/g;
-  let match, lastMatch;
-  while ((match = delimiterRegex.exec(textString)) !== null) {
-    lastMatch = match;
-  }
-
-  let splitIndex = -1;
-  let titleEndIndex = -1;
-
-  if (lastMatch) {
-    splitIndex = lastMatch.index;
-    // For dashes, title ends before the char. For ? and !, title includes the char.
-    titleEndIndex = (lastMatch[0] === '-') ? splitIndex - 1 : splitIndex;
-  } else {
-    // Fallback: Search for the date pattern (e.g., "Sat 31 Jan 26")
-    const dateRegex = /\s([A-Z][a-z]{2}\s\d{1,2}\s[A-Z][a-z]{2}\s\d{2})/;
-    const dateMatch = textString.match(dateRegex);
-
-    if (dateMatch) {
-      splitIndex = dateMatch.index;
-      titleEndIndex = splitIndex - 1;
-    } else {
-      return notify("No title delimiter (?, !, -) or date pattern found.");
+  // Append current date (yyMMdd) if no date is present at the end of the title
+  const hasDateRegex = /(?:\b\d{6}(?:\s+\d{4}\s+[A-Z][a-z]{2})?|[A-Z][a-z]{2}\s+\d{1,2}\s+[A-Z][a-z]{2}\s+\d{2})\s*$/;
+  if (!hasDateRegex.test(textString)) {
+    const trimmed = textString.trimEnd();
+    if (trimmed.length < textString.length) {
+      textElement.deleteText(trimmed.length, textString.length - 1);
     }
+    const dateOnly = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyMMdd');
+    const suffix = /[?!-]$/.test(trimmed) ? '  ' + dateOnly : '  -  ' + dateOnly;
+    textElement.appendText(suffix);
+    textString = textElement.getText();
   }
-
-  const titlePart = textString.substring(0, titleEndIndex + 1);
-  const datePart = textString.substring(titleEndIndex + 1);
 
   // --- CONFIGURATION ---
   const MAX_TITLE_SIZE = 34;
-  const PAGE_WIDTH_POINTS = 495;
-  const CHAR_WIDTH_FACTOR = 0.45;
+  const pageWidth = body.getPageWidth() - body.getMarginLeft() - body.getMarginRight();
+  const PAGE_WIDTH_POINTS = (pageWidth > 0) ? pageWidth : 468;
+  const CHAR_WIDTH_FACTOR = 0.47;
   const MIN_FONT_SIZE = 6;
 
-  // Approximate width calculation
-  const getEstimatedWidth = (tSize, dSize) => {
-    return (titlePart.length * tSize * CHAR_WIDTH_FACTOR) +
-           (datePart.length * dSize * CHAR_WIDTH_FACTOR);
+  // Approximate width calculation (uniform font size for title and date)
+  const getEstimatedWidth = (size) => {
+    return textString.length * size * CHAR_WIDTH_FACTOR;
   };
 
-  let currentFontSize = textElement.getFontSize(0) || 12;
-  let titleFontSize = currentFontSize;
-  let dateFontSize = 12;
+  let titleFontSize = textElement.getFontSize(0) || 12;
 
   // STEP 1: Shrink Logic
-  // If the line currently wraps, shrink both parts until it fits
-  if (getEstimatedWidth(titleFontSize, dateFontSize) > PAGE_WIDTH_POINTS) {
-    while (getEstimatedWidth(titleFontSize, dateFontSize) > PAGE_WIDTH_POINTS && titleFontSize > MIN_FONT_SIZE) {
+  // If the line currently wraps, shrink until it fits
+  if (getEstimatedWidth(titleFontSize) > PAGE_WIDTH_POINTS) {
+    while (getEstimatedWidth(titleFontSize) > PAGE_WIDTH_POINTS && titleFontSize > MIN_FONT_SIZE) {
       titleFontSize--;
-      dateFontSize--;
     }
   }
   // STEP 2: Grow Logic
-  // If it fits, increase ONLY the Title size (up to 30)
+  // If it fits, increase size up to MAX_TITLE_SIZE
   else {
-    let tempTitleSize = titleFontSize;
-    while (getEstimatedWidth(tempTitleSize + 1, dateFontSize) <= PAGE_WIDTH_POINTS && tempTitleSize < MAX_TITLE_SIZE) {
-      tempTitleSize++;
+    while (getEstimatedWidth(titleFontSize + 1) <= PAGE_WIDTH_POINTS && titleFontSize < MAX_TITLE_SIZE) {
+      titleFontSize++;
     }
-    titleFontSize = tempTitleSize;
   }
 
-  // APPLY FORMATTING
-  // Clear any existing size formatting first to avoid overlaps
-  textElement.setFontSize(0, textString.length - 1, dateFontSize);
-
-  // Apply the specific title size
-  textElement.setFontSize(0, titleEndIndex, titleFontSize);
-
-  // Ensure the date part is the correct size (already set by the clear line above, but for clarity:)
-  textElement.setFontSize(titleEndIndex + 1, textString.length - 1, dateFontSize);
+  // APPLY FORMATTING (same font size for both title and date)
+  textElement.setFontSize(0, textString.length - 1, titleFontSize);
 
   // Set the document name to the first-line text (same as the old setTitle(),
   // but reusing the doc we already resolved instead of a fresh getActiveDocument()).

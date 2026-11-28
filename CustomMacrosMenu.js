@@ -23,7 +23,7 @@ function onOpen() {
   // For changes or debugging, need to save first with floppy disk icon above.
 
   // Get the current date
-  var dateStr = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), '  -  EEE d MMM yy  h:mm aaa');
+  var dateStr = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), '  -  yyMMdd');
   doc.setName(dateStr);
   body = doc.getBody();
   paragraph = body.insertParagraph(0, dateStr);
