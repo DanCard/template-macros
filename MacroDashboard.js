@@ -160,6 +160,10 @@ function formatAndSetTitle(e) {
     return notify("The first line of the document appears to be empty.");
   }
 
+  // Apply Title paragraph style before resizing so the calculated font size
+  // isn't overwritten by the Title style's default font size.
+  firstParagraph.setHeading(DocumentApp.ParagraphHeading.TITLE);
+
   const textElement = firstParagraph.editAsText();
   let textString = textElement.getText();
 
@@ -188,7 +192,7 @@ function formatAndSetTitle(e) {
     return textString.length * size * CHAR_WIDTH_FACTOR;
   };
 
-  let titleFontSize = textElement.getFontSize(0) || 12;
+  let titleFontSize = Math.min(Math.max(textElement.getFontSize(0) || 12, MIN_FONT_SIZE), MAX_TITLE_SIZE);
 
   // STEP 1: Shrink Logic
   // If the line currently wraps, shrink until it fits
