@@ -6,7 +6,7 @@ function onDefaultHomePageOpen(e) {
   return createMacroCard();
 }
 
-function createMacroCard() {
+function createMacroCard(errorMessage) {
   var builder = CardService.newCardBuilder();
   builder.setHeader(CardService.newCardHeader().setTitle("Macro Dashboard"));
 
@@ -34,7 +34,28 @@ function createMacroCard() {
       .setOnClickAction(CardService.newAction().setFunctionName("autoRenameAndFormat")));
 
   builder.addSection(section);
+
+  if (errorMessage) {
+    var escaped = String(errorMessage)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+    var errorSection = CardService.newCardSection()
+        .setHeader("Last Error")
+        .addWidget(CardService.newTextParagraph().setText(escaped))
+        .addWidget(CardService.newTextButton()
+            .setText("Dismiss")
+            .setOnClickAction(CardService.newAction().setFunctionName("clearCardError")));
+    builder.addSection(errorSection);
+  }
+
   return builder.build();
+}
+
+function clearCardError() {
+  return CardService.newActionResponseBuilder()
+      .setNavigation(CardService.newNavigation().updateCard(createMacroCard()))
+      .build();
 }
 
 /**
@@ -95,10 +116,7 @@ function getActiveDocument(e) {
 function autoRenameAndFormat(e) {
   var doc = getActiveDocument(e);
   if (!doc) {
-    return CardService.newActionResponseBuilder()
-        .setNotification(CardService.newNotification()
-            .setText("Error: Could not access the document. Please try refreshing or re-authorizing."))
-        .build();
+    return notify("Error: Could not access the document. Please try refreshing or re-authorizing.", true);
   }
 
   try {
@@ -109,10 +127,7 @@ function autoRenameAndFormat(e) {
         name.indexOf('-' ) > -1   ||
         name.length > ('untitled document').length ||
         name.indexOf('  ') > -1) {
-      return CardService.newActionResponseBuilder()
-          .setNotification(CardService.newNotification()
-              .setText("This document already has a title."))
-          .build();
+      return notify("This document already has a title.");
     }
 
     // Get the current date
@@ -123,15 +138,9 @@ function autoRenameAndFormat(e) {
     // Set the document title to the current date
     paragraph.setHeading(DocumentApp.ParagraphHeading.TITLE);
 
-    return CardService.newActionResponseBuilder()
-        .setNotification(CardService.newNotification()
-            .setText("Success! Renamed to: " + dateStr))
-        .build();
+    return notify("Success! Renamed to: " + dateStr);
   } catch (err) {
-    return CardService.newActionResponseBuilder()
-        .setNotification(CardService.newNotification()
-            .setText("Error: " + err.toString()))
-        .build();
+    return notify("Error: " + err.toString(), true);
   }
 }
 
@@ -140,24 +149,28 @@ function autoRenameAndFormat(e) {
  * Helper: build a CardService notification response so we can report status
  * from the sidebar without relying on DocumentApp.getUi() (which is not
  * reliably available in a Workspace Add-on context).
+ * When isError is true, the message is also rendered persistently inside the
+ * Macro Dashboard card so it can be read/copied without disappearing.
  */
-function notify(text) {
+function notify(text, isError) {
+  var card = isError ? createMacroCard(text) : createMacroCard();
   return CardService.newActionResponseBuilder()
       .setNotification(CardService.newNotification().setText(text))
+      .setNavigation(CardService.newNavigation().updateCard(card))
       .build();
 }
 
 function formatAndSetTitle(e) {
   const doc = getActiveDocument(e);
   if (!doc) {
-    return notify("Error: Could not access the document. Please try refreshing or re-authorizing.");
+    return notify("Error: Could not access the document. Please try refreshing or re-authorizing.", true);
   }
 
   const body = doc.getBody();
   const firstParagraph = body.getParagraphs()[0];
 
   if (!firstParagraph || firstParagraph.getText().trim() === "") {
-    return notify("The first line of the document appears to be empty.");
+    return notify("The first line of the document appears to be empty.", true);
   }
 
   // Apply Title paragraph style before resizing so the calculated font size
@@ -216,7 +229,28 @@ function formatAndSetTitle(e) {
   // but reusing the doc we already resolved instead of a fresh getActiveDocument()).
   doc.setName(firstParagraph.getText());
 
-  return notify("Title resized to " + titleFontSize + "pt.");
+  // Flush DocumentApp edits before switching to Pageless mode via the Docs REST API.
+  const docId = doc.getId();
+  doc.saveAndClose();
+  try {
+    Docs.Documents.batchUpdate({
+      requests: [{
+        updateDocumentStyle: {
+          documentStyle: {
+            documentFormat: {
+              documentMode: 'PAGELESS'
+            }
+          },
+          fields: 'documentFormat.documentMode'
+        }
+      }]
+    }, docId);
+  } catch (err) {
+    console.error("Failed to set pageless mode: " + err);
+    return notify("Title resized to " + titleFontSize + "pt, but pageless failed: " + err.message, true);
+  }
+
+  return notify("Title resized to " + titleFontSize + "pt (pageless).");
 }
 
 
@@ -698,13 +732,13 @@ function formatCurrentTable(e) {
     // 1. Get the current document and cursor position.
     const doc = getActiveDocument(e);
     if (!doc) {
-      return notify("Error: Could not access the document. Please try refreshing or re-authorizing.");
+      return notify("Error: Could not access the document. Please try refreshing or re-authorizing.", true);
     }
     const cursor = doc.getCursor();
 
     if (!cursor) {
       Logger.log("No cursor found in the document.");
-      return notify("Place your cursor inside a table first — no cursor found.");
+      return notify("Place your cursor inside a table first — no cursor found.", true);
     }
 
     // 2. Find the table containing the cursor. Iterate upwards through parent elements.
@@ -721,7 +755,7 @@ function formatCurrentTable(e) {
 
     if (!table) {
       Logger.log("No table found at the cursor's position.");
-      return notify("No table found at the cursor's position.");
+      return notify("No table found at the cursor's position.", true);
     }
 
     table.setBorderWidth(0.25)
@@ -799,7 +833,7 @@ function formatCurrentTable(e) {
     return notify("Table formatted.");
   } catch (e) {
     Logger.log("Error formatting table: " + e.toString());
-    return notify("Error formatting table: " + e.toString());
+    return notify("Error formatting table: " + e.toString(), true);
   }
 }
 
