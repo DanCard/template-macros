@@ -758,7 +758,8 @@ function formatCurrentTable(e) {
       return notify("No table found at the cursor's position.", true);
     }
 
-    table.setBorderWidth(0.25)
+    table.setBorderWidth(0.25);
+    table.setBorderColor('#cccccc');
     const headerRow = table.getRow(0);
     // Loop through each cell in the header row
     for (var col = 0; col < headerRow.getNumCells(); col++) {
