@@ -6,7 +6,8 @@ function onDefaultHomePageOpen(e) {
   return createMacroCard();
 }
 
-function createMacroCard(errorMessage) {
+function createMacroCard(errorMessage, options) {
+  options = options || {};
   var builder = CardService.newCardBuilder();
   builder.setHeader(CardService.newCardHeader().setTitle("Macro Dashboard"));
 
@@ -35,21 +36,54 @@ function createMacroCard(errorMessage) {
 
   builder.addSection(section);
 
-  if (errorMessage) {
-    var escaped = String(errorMessage)
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;");
-    var errorSection = CardService.newCardSection()
-        .setHeader("Last Error")
-        .addWidget(CardService.newTextParagraph().setText(escaped))
+  if (options.statusMessage) {
+    var statusEscaped = escapeCardText_(options.statusMessage);
+    var statusSection = CardService.newCardSection()
+        .setHeader("Status")
+        .addWidget(CardService.newTextParagraph().setText(statusEscaped))
         .addWidget(CardService.newTextButton()
             .setText("Dismiss")
             .setOnClickAction(CardService.newAction().setFunctionName("clearCardError")));
+    builder.addSection(statusSection);
+  }
+
+  if (errorMessage) {
+    var escaped = escapeCardText_(errorMessage);
+    var errorSection = CardService.newCardSection()
+        .setHeader("Last Error")
+        .addWidget(CardService.newTextParagraph().setText(escaped));
+    if (options.showFileScopeButton) {
+      errorSection.addWidget(CardService.newTextButton()
+          .setText("Grant Access to This Doc")
+          .setOnClickAction(CardService.newAction().setFunctionName("requestFileScope")));
+    }
+    errorSection.addWidget(CardService.newTextButton()
+        .setText("Dismiss")
+        .setOnClickAction(CardService.newAction().setFunctionName("clearCardError")));
     builder.addSection(errorSection);
   }
 
   return builder.build();
+}
+
+function escapeCardText_(text) {
+  return String(text)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+}
+
+function requestFileScope() {
+  return CardService.newEditorFileScopeActionResponseBuilder()
+      .requestFileScopeForActiveDocument()
+      .build();
+}
+
+function onFileScopeGranted(e) {
+  console.log("onFileScopeGranted event: " + JSON.stringify(e));
+  return [createMacroCard(null, {
+    statusMessage: "Access granted for this doc. Click a macro button again to run (Docs API fallback enabled)."
+  })];
 }
 
 function clearCardError() {
@@ -84,41 +118,98 @@ function onInstall(e) {
 }
 
 /**
- * Helper to get the active document in a Workspace Add-on context.
+ * Resolves the active document in a Workspace Add-on context and preserves
+ * any underlying DocumentApp exception plus the event's docId (if drive.file
+ * scope has been granted for the current document) so callers can either
+ * fall back to the Docs REST API or display the exact error.
  */
-function getActiveDocument(e) {
+function resolveDocument(e) {
   console.log("Event object: " + JSON.stringify(e));
+  var docId = (e && e.docs && e.docs.id) ? e.docs.id : null;
+  var activeErr = null;
 
-  // Try to get the ID from the event object (Standard for Workspace Add-ons)
-  if (e && e.docs && e.docs.id) {
+  // Prefer getActiveDocument() first so editor-bound features (cursor/selection)
+  // continue to work on normal docs.
+  try {
+    var activeDoc = DocumentApp.getActiveDocument();
+    if (activeDoc) {
+      return {
+        doc: activeDoc,
+        docId: docId || activeDoc.getId(),
+        error: null,
+        needsFileScope: false
+      };
+    }
+    activeErr = "DocumentApp.getActiveDocument() returned null.";
+  } catch (err) {
+    activeErr = err.toString();
+    console.log("getActiveDocument failed: " + activeErr);
+  }
+
+  // Fallback to openById() when drive.file scope supplied e.docs.id.
+  if (docId) {
     try {
-      return DocumentApp.openById(e.docs.id);
-    } catch (err) {
-      console.log("Could not open by ID: " + e.docs.id + " Error: " + err);
+      var openedDoc = DocumentApp.openById(docId);
+      if (openedDoc) {
+        return {
+          doc: openedDoc,
+          docId: docId,
+          error: null,
+          needsFileScope: false
+        };
+      }
+      return {
+        doc: null,
+        docId: docId,
+        error: "DocumentApp.getActiveDocument() failed (" + activeErr + "); openById(" + docId + ") returned null.",
+        needsFileScope: false
+      };
+    } catch (openErr) {
+      console.log("Could not open by ID: " + docId + " Error: " + openErr);
+      return {
+        doc: null,
+        docId: docId,
+        error: "DocumentApp failed — getActiveDocument: " + activeErr + " | openById: " + openErr.toString(),
+        needsFileScope: false
+      };
     }
   }
 
-  // Try to get the ID from the common event object
-  if (e && e.commonEventObject && e.commonEventObject.hostApp === 'DOCS') {
-     // For some triggers, the ID might be buried elsewhere or require DocumentApp.getActiveDocument()
-  }
+  return {
+    doc: null,
+    docId: null,
+    error: "DocumentApp.getActiveDocument() failed: " + activeErr,
+    needsFileScope: true
+  };
+}
 
-  // Fallback for bound scripts or specific auth modes
-  try {
-    return DocumentApp.getActiveDocument();
-  } catch (err) {
-    console.log("getActiveDocument fallback failed: " + err);
-  }
+/**
+ * Helper to get the active document in a Workspace Add-on context.
+ */
+function getActiveDocument(e) {
+  return resolveDocument(e).doc;
+}
 
-  return null;
+function notifyDocAccessError_(res, supportsDocsApiFallback) {
+  var msg = res.error || "Error: Could not access the document.";
+  if (res.needsFileScope && supportsDocsApiFallback) {
+    msg += "\n\nTip: Docs created via API/Markdown import can hit this Google Docs bug. Click \"Grant Access to This Doc\" below to retry via the Docs REST API (or copy-paste into a fresh docs.new doc).";
+    return notify(msg, true, { showFileScopeButton: true });
+  }
+  msg += "\n\nTip: Docs created via API/Markdown import can hit this Google Docs bug. Copy-paste the content into a fresh docs.new doc to run this macro.";
+  return notify(msg, true);
 }
 
 function autoRenameAndFormat(e) {
-  var doc = getActiveDocument(e);
-  if (!doc) {
-    return notify("Error: Could not access the document. Please try refreshing or re-authorizing.", true);
+  var res = resolveDocument(e);
+  if (!res.doc) {
+    if (res.docId) {
+      return autoRenameAndFormatViaDocsApi_(res.docId);
+    }
+    return notifyDocAccessError_(res, true);
   }
 
+  var doc = res.doc;
   try {
     const name = doc.getName();
 
@@ -144,6 +235,44 @@ function autoRenameAndFormat(e) {
   }
 }
 
+function autoRenameAndFormatViaDocsApi_(docId) {
+  try {
+    var file = DriveApp.getFileById(docId);
+    var name = file.getName();
+
+    if (name == "template macros" ||
+        name.indexOf('-') > -1 ||
+        name.length > ('untitled document').length ||
+        name.indexOf('  ') > -1) {
+      return notify("This document already has a title.");
+    }
+
+    var dateStr = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), '  -  yyMMdd');
+    file.setName(dateStr);
+    Docs.Documents.batchUpdate({
+      requests: [
+        {
+          insertText: {
+            location: { index: 1 },
+            text: dateStr + "\n"
+          }
+        },
+        {
+          updateParagraphStyle: {
+            range: { startIndex: 1, endIndex: 1 + dateStr.length + 1 },
+            paragraphStyle: { namedStyleType: 'TITLE' },
+            fields: 'namedStyleType'
+          }
+        }
+      ]
+    }, docId);
+
+    return notify("Success! Renamed to: " + dateStr + " (via Docs API)");
+  } catch (err) {
+    return notify("Docs API fallback error: " + err.toString(), true);
+  }
+}
+
 
 /**
  * Helper: build a CardService notification response so we can report status
@@ -152,8 +281,8 @@ function autoRenameAndFormat(e) {
  * When isError is true, the message is also rendered persistently inside the
  * Macro Dashboard card so it can be read/copied without disappearing.
  */
-function notify(text, isError) {
-  var card = isError ? createMacroCard(text) : createMacroCard();
+function notify(text, isError, options) {
+  var card = isError ? createMacroCard(text, options) : createMacroCard();
   return CardService.newActionResponseBuilder()
       .setNotification(CardService.newNotification().setText(text))
       .setNavigation(CardService.newNavigation().updateCard(card))
@@ -161,96 +290,233 @@ function notify(text, isError) {
 }
 
 function formatAndSetTitle(e) {
-  const doc = getActiveDocument(e);
-  if (!doc) {
-    return notify("Error: Could not access the document. Please try refreshing or re-authorizing.", true);
-  }
-
-  const body = doc.getBody();
-  const firstParagraph = body.getParagraphs()[0];
-
-  if (!firstParagraph || firstParagraph.getText().trim() === "") {
-    return notify("The first line of the document appears to be empty.", true);
-  }
-
-  // Apply Title paragraph style before resizing so the calculated font size
-  // isn't overwritten by the Title style's default font size.
-  firstParagraph.setHeading(DocumentApp.ParagraphHeading.TITLE);
-
-  const textElement = firstParagraph.editAsText();
-  let textString = textElement.getText();
-
-  // Append current date (yyMMdd) if no date is present at the end of the title
-  const hasDateRegex = /(?:\b\d{6}(?:\s+\d{4}\s+[A-Z][a-z]{2})?|[A-Z][a-z]{2}\s+\d{1,2}\s+[A-Z][a-z]{2}\s+\d{2})\s*$/;
-  if (!hasDateRegex.test(textString)) {
-    const trimmed = textString.trimEnd();
-    if (trimmed.length < textString.length) {
-      textElement.deleteText(trimmed.length, textString.length - 1);
+  const res = resolveDocument(e);
+  if (!res.doc) {
+    if (res.docId) {
+      return formatAndSetTitleViaDocsApi_(res.docId);
     }
-    const dateOnly = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyMMdd');
-    const suffix = /[?!-]$/.test(trimmed) ? '  ' + dateOnly : '  -  ' + dateOnly;
-    textElement.appendText(suffix);
-    textString = textElement.getText();
+    return notifyDocAccessError_(res, true);
   }
 
-  // --- CONFIGURATION ---
-  const MAX_TITLE_SIZE = 34;
-  const pageWidth = body.getPageWidth() - body.getMarginLeft() - body.getMarginRight();
-  const PAGE_WIDTH_POINTS = (pageWidth > 0) ? pageWidth : 468;
-  const CHAR_WIDTH_FACTOR = 0.47;
-  const MIN_FONT_SIZE = 6;
-
-  // Approximate width calculation (uniform font size for title and date)
-  const getEstimatedWidth = (size) => {
-    return textString.length * size * CHAR_WIDTH_FACTOR;
-  };
-
-  let titleFontSize = Math.min(Math.max(textElement.getFontSize(0) || 12, MIN_FONT_SIZE), MAX_TITLE_SIZE);
-
-  // STEP 1: Shrink Logic
-  // If the line currently wraps, shrink until it fits
-  if (getEstimatedWidth(titleFontSize) > PAGE_WIDTH_POINTS) {
-    while (getEstimatedWidth(titleFontSize) > PAGE_WIDTH_POINTS && titleFontSize > MIN_FONT_SIZE) {
-      titleFontSize--;
-    }
-  }
-  // STEP 2: Grow Logic
-  // If it fits, increase size up to MAX_TITLE_SIZE
-  else {
-    while (getEstimatedWidth(titleFontSize + 1) <= PAGE_WIDTH_POINTS && titleFontSize < MAX_TITLE_SIZE) {
-      titleFontSize++;
-    }
-  }
-
-  // APPLY FORMATTING (same font size for both title and date)
-  textElement.setFontSize(0, textString.length - 1, titleFontSize);
-
-  // Set the document name to the first-line text (same as the old setTitle(),
-  // but reusing the doc we already resolved instead of a fresh getActiveDocument()).
-  doc.setName(firstParagraph.getText());
-
-  // Flush DocumentApp edits before switching to Pageless mode via the Docs REST API.
-  const docId = doc.getId();
-  doc.saveAndClose();
+  const doc = res.doc;
   try {
-    Docs.Documents.batchUpdate({
-      requests: [{
-        updateDocumentStyle: {
-          documentStyle: {
-            documentFormat: {
-              documentMode: 'PAGELESS'
-            }
-          },
-          fields: 'documentFormat.documentMode'
-        }
-      }]
-    }, docId);
-  } catch (err) {
-    console.error("Failed to set pageless mode: " + err);
-    return notify("Title resized to " + titleFontSize + "pt, but pageless failed: " + err.message, true);
-  }
+    const body = doc.getBody();
+    const firstParagraph = body.getParagraphs()[0];
 
-  return notify("Title resized to " + titleFontSize + "pt (pageless).");
+    if (!firstParagraph || firstParagraph.getText().trim() === "") {
+      return notify("The first line of the document appears to be empty.", true);
+    }
+
+    // Apply Title paragraph style before resizing so the calculated font size
+    // isn't overwritten by the Title style's default font size.
+    firstParagraph.setHeading(DocumentApp.ParagraphHeading.TITLE);
+
+    const textElement = firstParagraph.editAsText();
+    let textString = textElement.getText();
+
+    // Append current date (yyMMdd) if no date is present at the end of the title
+    const hasDateRegex = /(?:\b\d{6}(?:\s+\d{4}\s+[A-Z][a-z]{2})?|[A-Z][a-z]{2}\s+\d{1,2}\s+[A-Z][a-z]{2}\s+\d{2})\s*$/;
+    if (!hasDateRegex.test(textString)) {
+      const trimmed = textString.trimEnd();
+      if (trimmed.length < textString.length) {
+        textElement.deleteText(trimmed.length, textString.length - 1);
+      }
+      const dateOnly = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyMMdd');
+      const suffix = /[?!-]$/.test(trimmed) ? '  ' + dateOnly : '  -  ' + dateOnly;
+      textElement.appendText(suffix);
+      textString = textElement.getText();
+    }
+
+    // --- CONFIGURATION ---
+    const MAX_TITLE_SIZE = 34;
+    const pageWidth = body.getPageWidth() - body.getMarginLeft() - body.getMarginRight();
+    const PAGE_WIDTH_POINTS = (pageWidth > 0) ? pageWidth : 468;
+    const CHAR_WIDTH_FACTOR = 0.47;
+    const MIN_FONT_SIZE = 6;
+
+    // Approximate width calculation (uniform font size for title and date)
+    const getEstimatedWidth = (size) => {
+      return textString.length * size * CHAR_WIDTH_FACTOR;
+    };
+
+    let titleFontSize = Math.min(Math.max(textElement.getFontSize(0) || 12, MIN_FONT_SIZE), MAX_TITLE_SIZE);
+
+    // STEP 1: Shrink Logic
+    // If the line currently wraps, shrink until it fits
+    if (getEstimatedWidth(titleFontSize) > PAGE_WIDTH_POINTS) {
+      while (getEstimatedWidth(titleFontSize) > PAGE_WIDTH_POINTS && titleFontSize > MIN_FONT_SIZE) {
+        titleFontSize--;
+      }
+    }
+    // STEP 2: Grow Logic
+    // If it fits, increase size up to MAX_TITLE_SIZE
+    else {
+      while (getEstimatedWidth(titleFontSize + 1) <= PAGE_WIDTH_POINTS && titleFontSize < MAX_TITLE_SIZE) {
+        titleFontSize++;
+      }
+    }
+
+    // APPLY FORMATTING (same font size for both title and date)
+    textElement.setFontSize(0, textString.length - 1, titleFontSize);
+
+    // Set the document name to the first-line text (same as the old setTitle(),
+    // but reusing the doc we already resolved instead of a fresh getActiveDocument()).
+    doc.setName(firstParagraph.getText());
+
+    // Flush DocumentApp edits before switching to Pageless mode via the Docs REST API.
+    const docId = doc.getId();
+    doc.saveAndClose();
+    try {
+      Docs.Documents.batchUpdate({
+        requests: [{
+          updateDocumentStyle: {
+            documentStyle: {
+              documentFormat: {
+                documentMode: 'PAGELESS'
+              }
+            },
+            fields: 'documentFormat.documentMode'
+          }
+        }]
+      }, docId);
+    } catch (err) {
+      console.error("Failed to set pageless mode: " + err);
+      return notify("Title resized to " + titleFontSize + "pt, but pageless failed: " + err.message, true);
+    }
+
+    return notify("Title resized to " + titleFontSize + "pt (pageless).");
+  } catch (err) {
+    return notify("Error in Format & Set Title: " + err.toString(), true);
+  }
+}
+
+function formatAndSetTitleViaDocsApi_(docId) {
+  try {
+    const docJson = Docs.Documents.get(docId);
+    const content = (docJson.body && docJson.body.content) || [];
+    let firstParaEl = null;
+    for (let i = 0; i < content.length; i++) {
+      if (content[i].paragraph) {
+        firstParaEl = content[i];
+        break;
+      }
+    }
+
+    if (!firstParaEl) {
+      return notify("The first line of the document appears to be empty.", true);
+    }
+
+    const elems = firstParaEl.paragraph.elements || [];
+    let rawText = "";
+    let initialFontSize = 12;
+    let foundFontSize = false;
+    for (let i = 0; i < elems.length; i++) {
+      if (elems[i].textRun && elems[i].textRun.content) {
+        rawText += elems[i].textRun.content;
+        if (!foundFontSize && elems[i].textRun.textStyle &&
+            elems[i].textRun.textStyle.fontSize && elems[i].textRun.textStyle.fontSize.magnitude) {
+          initialFontSize = elems[i].textRun.textStyle.fontSize.magnitude;
+          foundFontSize = true;
+        }
+      }
+    }
+
+    const textString = rawText.replace(/\n$/, '');
+    if (textString.trim() === "") {
+      return notify("The first line of the document appears to be empty.", true);
+    }
+
+    const paraStart = firstParaEl.startIndex;
+    const contentEnd = firstParaEl.endIndex - 1; // index of trailing \n
+    const requests = [];
+    let finalText = textString;
+    let finalTextEnd = contentEnd;
+
+    // Append current date (yyMMdd) if no date is present at the end of the title
+    const hasDateRegex = /(?:\b\d{6}(?:\s+\d{4}\s+[A-Z][a-z]{2})?|[A-Z][a-z]{2}\s+\d{1,2}\s+[A-Z][a-z]{2}\s+\d{2})\s*$/;
+    if (!hasDateRegex.test(textString)) {
+      const trimmed = textString.trimEnd();
+      const trailingSpaces = textString.length - trimmed.length;
+      if (trailingSpaces > 0) {
+        requests.push({
+          deleteContentRange: {
+            range: {
+              startIndex: contentEnd - trailingSpaces,
+              endIndex: contentEnd
+            }
+          }
+        });
+      }
+      const dateOnly = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyMMdd');
+      const suffix = /[?!-]$/.test(trimmed) ? '  ' + dateOnly : '  -  ' + dateOnly;
+      requests.push({
+        insertText: {
+          location: { index: contentEnd - trailingSpaces },
+          text: suffix
+        }
+      });
+      finalText = trimmed + suffix;
+      finalTextEnd = contentEnd - trailingSpaces + suffix.length;
+    }
+
+    // --- CONFIGURATION ---
+    const MAX_TITLE_SIZE = 34;
+    const style = docJson.documentStyle || {};
+    const psW = style.pageSize && style.pageSize.width && style.pageSize.width.magnitude;
+    const mL = style.marginLeft && style.marginLeft.magnitude;
+    const mR = style.marginRight && style.marginRight.magnitude;
+    const computedWidth = (psW && mL != null && mR != null) ? (psW - mL - mR) : 0;
+    const PAGE_WIDTH_POINTS = (computedWidth > 0) ? computedWidth : 468;
+    const CHAR_WIDTH_FACTOR = 0.47;
+    const MIN_FONT_SIZE = 6;
+
+    const getEstimatedWidth = (size) => {
+      return finalText.length * size * CHAR_WIDTH_FACTOR;
+    };
+
+    let titleFontSize = Math.min(Math.max(initialFontSize || 12, MIN_FONT_SIZE), MAX_TITLE_SIZE);
+    if (getEstimatedWidth(titleFontSize) > PAGE_WIDTH_POINTS) {
+      while (getEstimatedWidth(titleFontSize) > PAGE_WIDTH_POINTS && titleFontSize > MIN_FONT_SIZE) {
+        titleFontSize--;
+      }
+    } else {
+      while (getEstimatedWidth(titleFontSize + 1) <= PAGE_WIDTH_POINTS && titleFontSize < MAX_TITLE_SIZE) {
+        titleFontSize++;
+      }
+    }
+
+    // Apply Title paragraph style first, then calculated font size, then Pageless mode.
+    requests.push({
+      updateParagraphStyle: {
+        range: { startIndex: paraStart, endIndex: finalTextEnd + 1 },
+        paragraphStyle: { namedStyleType: 'TITLE' },
+        fields: 'namedStyleType'
+      }
+    });
+    requests.push({
+      updateTextStyle: {
+        range: { startIndex: paraStart, endIndex: finalTextEnd },
+        textStyle: { fontSize: { magnitude: titleFontSize, unit: 'PT' } },
+        fields: 'fontSize'
+      }
+    });
+    requests.push({
+      updateDocumentStyle: {
+        documentStyle: {
+          documentFormat: { documentMode: 'PAGELESS' }
+        },
+        fields: 'documentFormat.documentMode'
+      }
+    });
+
+    Docs.Documents.batchUpdate({ requests: requests }, docId);
+    DriveApp.getFileById(docId).setName(finalText);
+
+    return notify("Title resized to " + titleFontSize + "pt (pageless via Docs API).");
+  } catch (err) {
+    console.error("formatAndSetTitleViaDocsApi_ failed: " + err);
+    return notify("Docs API fallback error: " + err.toString(), true);
+  }
 }
 
 
@@ -330,121 +596,133 @@ function setTitle() {
   doc.setName(paragraph.getText());
 }
 
-function formatLinks() {
-  var body = DocumentApp.getActiveDocument().getBody();
+function formatLinks(e) {
+  var res = resolveDocument(e);
+  if (!res.doc) {
+    return notifyDocAccessError_(res, false);
+  }
 
-  // Basic cleanup
-  body.replaceText('https://www\\.', '');
-  body.replaceText('\\.com/', '/');
-  body.replaceText('facebook/', '');
-  body.replaceText('https://', '');
+  try {
+    var body = res.doc.getBody();
 
-  var paragraphs = body.getParagraphs();
-  paragraphs.forEach(function(paragraph) {
-    const textElement = paragraph.editAsText();
-    var text = textElement.getText();
-    var isUnderlined = false;
+    // Basic cleanup
+    body.replaceText('https://www\\.', '');
+    body.replaceText('\\.com/', '/');
+    body.replaceText('facebook/', '');
+    body.replaceText('https://', '');
 
-    // Check if any of the text is underlined (common for links)
-    for (let j = 0; j < text.length; j++) {
-      if (textElement.isUnderline(j)) {
-        isUnderlined = true;
-        break;
-      }
-    }
+    var paragraphs = body.getParagraphs();
+    paragraphs.forEach(function(paragraph) {
+      const textElement = paragraph.editAsText();
+      var text = textElement.getText();
+      var isUnderlined = false;
 
-    if (isUnderlined) {
-      // Replace slashes with spaces and remove underline
-      textElement.replaceText('/', ' ');
-      textElement.setUnderline(false);
-      text = textElement.getText(); // Refresh text after changes
-    }
-
-    // --- NEW: Handle lmarena links ---
-    // Target: lmarena.ai -> lm arena ai
-    if (text.indexOf('lmarena.ai') !== -1) {
-      // 1. Replace "lmarena.ai" with "lm arena ai" (adds space between lm/arena and arena/ai)
-      textElement.replaceText('lmarena\\\\.ai', 'lm arena ai');
-      text = textElement.getText(); // Refresh text for index calculation
-
-      var lmRegex = /lm arena ai/g;
-      var lmMatch;
-      while ((lmMatch = lmRegex.exec(text)) !== null) {
-        var start = lmMatch.index;
-
-        // "lm " = 3 chars. "arena" = 5 chars.
-        // Format "arena" to 30pt (Indices: start + 3 to start + 7)
-        textElement.setFontSize(start + 3, start + 7, 30);
-
-        // "lm arena ai" = 11 chars.
-        // Format everything AFTER "ai" to 8pt
-        var afterAiIndex = start + 11;
-        if (afterAiIndex < text.length) {
-          textElement.setFontSize(afterAiIndex, text.length - 1, 8);
+      // Check if any of the text is underlined (common for links)
+      for (let j = 0; j < text.length; j++) {
+        if (textElement.isUnderline(j)) {
+          isUnderlined = true;
+          break;
         }
       }
-    }
 
-    if ((startIndex = text.indexOf('- Wikipedia')) !== -1) {
-      //                            12345678901
-      textElement.setFontSize(startIndex, startIndex + 10, 15);
-    }
+      if (isUnderlined) {
+        // Replace slashes with spaces and remove underline
+        textElement.replaceText('/', ' ');
+        textElement.setUnderline(false);
+        text = textElement.getText(); // Refresh text after changes
+      }
 
-    // --- Existing: Handle aistudio links ---
-    if (text.indexOf('aistudio.google') !== -1) {
-      textElement.replaceText('aistudio\.google', 'ai studio google');
-      text = textElement.getText();
+      // --- NEW: Handle lmarena links ---
+      // Target: lmarena.ai -> lm arena ai
+      if (text.indexOf('lmarena.ai') !== -1) {
+        // 1. Replace "lmarena.ai" with "lm arena ai" (adds space between lm/arena and arena/ai)
+        textElement.replaceText('lmarena\\\\.ai', 'lm arena ai');
+        text = textElement.getText(); // Refresh text for index calculation
 
-      var aiRegex = /ai studio google/g;
-      var match;
-      while ((match = aiRegex.exec(text)) !== null) {
-        var startIndex = match.index;
-        textElement.setFontSize(startIndex, startIndex + 1, 30);
-        var afterGoogleIndex = startIndex + 16;
-        if (afterGoogleIndex < text.length) {
-          textElement.setFontSize(afterGoogleIndex, text.length - 1, 8);
+        var lmRegex = /lm arena ai/g;
+        var lmMatch;
+        while ((lmMatch = lmRegex.exec(text)) !== null) {
+          var start = lmMatch.index;
+
+          // "lm " = 3 chars. "arena" = 5 chars.
+          // Format "arena" to 30pt (Indices: start + 3 to start + 7)
+          textElement.setFontSize(start + 3, start + 7, 30);
+
+          // "lm arena ai" = 11 chars.
+          // Format everything AFTER "ai" to 8pt
+          var afterAiIndex = start + 11;
+          if (afterAiIndex < text.length) {
+            textElement.setFontSize(afterAiIndex, text.length - 1, 8);
+          }
         }
       }
-    }
 
-    // --- Existing: Format "status <number>" ---
-    var statusRegex = /status (\d+)/g;
-    var sMatch;
-    while ((sMatch = statusRegex.exec(text)) !== null) {
-      textElement.setFontSize(sMatch.index, sMatch.index + sMatch[0].length - 1, 8);
-    }
-  });
+      if ((startIndex = text.indexOf('- Wikipedia')) !== -1) {
+        //                            12345678901
+        textElement.setFontSize(startIndex, startIndex + 10, 15);
+      }
+
+      // --- Existing: Handle aistudio links ---
+      if (text.indexOf('aistudio.google') !== -1) {
+        textElement.replaceText('aistudio\.google', 'ai studio google');
+        text = textElement.getText();
+
+        var aiRegex = /ai studio google/g;
+        var match;
+        while ((match = aiRegex.exec(text)) !== null) {
+          var startIndex = match.index;
+          textElement.setFontSize(startIndex, startIndex + 1, 30);
+          var afterGoogleIndex = startIndex + 16;
+          if (afterGoogleIndex < text.length) {
+            textElement.setFontSize(afterGoogleIndex, text.length - 1, 8);
+          }
+        }
+      }
+
+      // --- Existing: Format "status <number>" ---
+      var statusRegex = /status (\d+)/g;
+      var sMatch;
+      while ((sMatch = statusRegex.exec(text)) !== null) {
+        textElement.setFontSize(sMatch.index, sMatch.index + sMatch[0].length - 1, 8);
+      }
+    });
+
+    return notify("Links formatted.");
+  } catch (err) {
+    return notify("Error formatting links: " + err.toString(), true);
+  }
 }
 
 function formatCode(e) {
-  const doc = getActiveDocument(e);
-  if (!doc) return;
-  const selection = doc.getSelection();
+  const res = resolveDocument(e);
+  if (!res.doc) {
+    return notifyDocAccessError_(res, false);
+  }
+  const doc = res.doc;
+  try {
+    const selection = doc.getSelection();
 
-  var elementType = DocumentApp.ElementType;
-  if (selection) {
-    var elements = selection.getRangeElements();
-    elements.forEach(function(element) {
-      var type = element.getElement().getType();
-      // if (type === DocumentApp.ElementType.TEXT) {
-      //   element = element.getParent();
-      //   console.log('element : ' + element)
-      //   type = element.getElement().getType();
-      //   console.log('type : ' + type)
-      // }
-      if (type == elementType.PARAGRAPH) {
-        var paragraph = element.getElement().asParagraph();
-        paragraph.setFontFamily("Spectral;300");  // 300 indicates Spectral Light, from trial and error
-        paragraph.setFontSize(12);
-        paragraph.setLineSpacing(0.7);
-        paragraph.setSpacingAfter(0);
-        paragraph.setSpacingBefore(0);
-      }
-    });
-  } else {
-    // DocumentApp.getUi().alert('Macro works on a selection.  Nothing selected.');
-    // Assume misclick and I want to format links.
-    formatLinks();
+    var elementType = DocumentApp.ElementType;
+    if (selection) {
+      var elements = selection.getRangeElements();
+      elements.forEach(function(element) {
+        var type = element.getElement().getType();
+        if (type == elementType.PARAGRAPH) {
+          var paragraph = element.getElement().asParagraph();
+          paragraph.setFontFamily("Spectral;300");  // 300 indicates Spectral Light, from trial and error
+          paragraph.setFontSize(12);
+          paragraph.setLineSpacing(0.7);
+          paragraph.setSpacingAfter(0);
+          paragraph.setSpacingBefore(0);
+        }
+      });
+      return notify("Code formatted.");
+    } else {
+      // Assume misclick and I want to format links.
+      return formatLinks(e);
+    }
+  } catch (err) {
+    return notify("Error formatting code: " + err.toString(), true);
   }
 }
 
@@ -730,10 +1008,11 @@ function setParagraphSpacing() {
 function formatCurrentTable(e) {
   try {
     // 1. Get the current document and cursor position.
-    const doc = getActiveDocument(e);
-    if (!doc) {
-      return notify("Error: Could not access the document. Please try refreshing or re-authorizing.", true);
+    const res = resolveDocument(e);
+    if (!res.doc) {
+      return notifyDocAccessError_(res, false);
     }
+    const doc = res.doc;
     const cursor = doc.getCursor();
 
     if (!cursor) {
