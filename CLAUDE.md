@@ -54,7 +54,6 @@ Functions fall into two groups. **Do not mix the two error-reporting styles.**
 - `formatLinks()` — URL cleaner (the no-arg one; it is what the button runs)
 - `formatCode(e)`
 - `formatCurrentTable(e)`
-- `autoRenameAndFormat(e)`
 
 **Editor-only** — run manually from the Apps Script editor or a container-bound menu, where `DocumentApp.getUi().alert(...)` works fine. Leave these as-is; they are not add-on buttons: `resizeTitle2()`, `setTitle()`, `formatTitle()`, `formatSelection()`, `formatSelectionVerticalSpacing()`, `setSpacingBeforeAfter()`, `setParagraphSpacing()`, `setBeforeAfterSpacingOne()`.
 

@@ -30,10 +30,6 @@ function createMacroCard(errorMessage, options) {
       .setText("Format Table")
       .setOnClickAction(CardService.newAction().setFunctionName("formatCurrentTable")));
 
-  section.addWidget(CardService.newTextButton()
-      .setText("Auto-rename New Doc")
-      .setOnClickAction(CardService.newAction().setFunctionName("autoRenameAndFormat")));
-
   builder.addSection(section);
 
   if (options.statusMessage) {
@@ -199,80 +195,6 @@ function notifyDocAccessError_(res, supportsDocsApiFallback) {
   msg += "\n\nTip: Docs created via API/Markdown import can hit this Google Docs bug. Copy-paste the content into a fresh docs.new doc to run this macro.";
   return notify(msg, true);
 }
-
-function autoRenameAndFormat(e) {
-  var res = resolveDocument(e);
-  if (!res.doc) {
-    if (res.docId) {
-      return autoRenameAndFormatViaDocsApi_(res.docId);
-    }
-    return notifyDocAccessError_(res, true);
-  }
-
-  var doc = res.doc;
-  try {
-    const name = doc.getName();
-
-    // Don't execute setting a title if title already exists or is likely not a new doc.
-    if (name == "template macros" ||
-        name.indexOf('-' ) > -1   ||
-        name.length > ('untitled document').length ||
-        name.indexOf('  ') > -1) {
-      return notify("This document already has a title.");
-    }
-
-    // Get the current date
-    var dateStr = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), '  -  yyMMdd');
-    doc.setName(dateStr);
-    var body = doc.getBody();
-    var paragraph = body.insertParagraph(0, dateStr);
-    // Set the document title to the current date
-    paragraph.setHeading(DocumentApp.ParagraphHeading.TITLE);
-
-    return notify("Success! Renamed to: " + dateStr);
-  } catch (err) {
-    return notify("Error: " + err.toString(), true);
-  }
-}
-
-function autoRenameAndFormatViaDocsApi_(docId) {
-  try {
-    var file = DriveApp.getFileById(docId);
-    var name = file.getName();
-
-    if (name == "template macros" ||
-        name.indexOf('-') > -1 ||
-        name.length > ('untitled document').length ||
-        name.indexOf('  ') > -1) {
-      return notify("This document already has a title.");
-    }
-
-    var dateStr = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), '  -  yyMMdd');
-    file.setName(dateStr);
-    Docs.Documents.batchUpdate({
-      requests: [
-        {
-          insertText: {
-            location: { index: 1 },
-            text: dateStr + "\n"
-          }
-        },
-        {
-          updateParagraphStyle: {
-            range: { startIndex: 1, endIndex: 1 + dateStr.length + 1 },
-            paragraphStyle: { namedStyleType: 'TITLE' },
-            fields: 'namedStyleType'
-          }
-        }
-      ]
-    }, docId);
-
-    return notify("Success! Renamed to: " + dateStr + " (via Docs API)");
-  } catch (err) {
-    return notify("Docs API fallback error: " + err.toString(), true);
-  }
-}
-
 
 /**
  * Helper: build a CardService notification response so we can report status
