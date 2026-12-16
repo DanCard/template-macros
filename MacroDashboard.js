@@ -30,6 +30,10 @@ function createMacroCard(errorMessage, options) {
       .setText("Format Table")
       .setOnClickAction(CardService.newAction().setFunctionName("formatCurrentTable")));
 
+  section.addWidget(CardService.newTextButton()
+      .setText("Set Pageless")
+      .setOnClickAction(CardService.newAction().setFunctionName("setPageless")));
+
   builder.addSection(section);
 
   if (options.statusMessage) {
@@ -99,6 +103,7 @@ function onOpen(e) {
     .addItem('Format links', 'formatLinks')
     .addItem('Format code', 'formatCode')
     .addItem('Format table at cursor', 'formatCurrentTable')
+    .addItem('Set pageless', 'setPageless')
     .addToUi();
 }
 
@@ -289,18 +294,7 @@ function formatAndSetTitle(e) {
     const docId = doc.getId();
     doc.saveAndClose();
     try {
-      Docs.Documents.batchUpdate({
-        requests: [{
-          updateDocumentStyle: {
-            documentStyle: {
-              documentFormat: {
-                documentMode: 'PAGELESS'
-              }
-            },
-            fields: 'documentFormat.documentMode'
-          }
-        }]
-      }, docId);
+      setDocumentPageless_(docId);
     } catch (err) {
       console.error("Failed to set pageless mode: " + err);
       return notify("Title resized to " + titleFontSize + "pt, but pageless failed: " + err.message, true);
@@ -309,6 +303,40 @@ function formatAndSetTitle(e) {
     return notify("Title resized to " + titleFontSize + "pt (pageless).");
   } catch (err) {
     return notify("Error in Format & Set Title: " + err.toString(), true);
+  }
+}
+
+function setDocumentPageless_(docId) {
+  Docs.Documents.batchUpdate({
+    requests: [{
+      updateDocumentStyle: {
+        documentStyle: {
+          documentFormat: {
+            documentMode: 'PAGELESS'
+          }
+        },
+        fields: 'documentFormat.documentMode'
+      }
+    }]
+  }, docId);
+}
+
+function setPageless(e) {
+  let docId = (e && e.docs && e.docs.id) ? e.docs.id : null;
+  if (!docId) {
+    const res = resolveDocument(e);
+    docId = res.docId;
+    if (!docId) {
+      return notifyDocAccessError_(res, true);
+    }
+  }
+
+  try {
+    setDocumentPageless_(docId);
+    return notify("Document set to pageless.");
+  } catch (err) {
+    console.error("Failed to set pageless mode: " + err);
+    return notify("Failed to set pageless: " + (err.message || err.toString()), true);
   }
 }
 
