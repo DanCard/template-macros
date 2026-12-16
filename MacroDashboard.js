@@ -987,8 +987,28 @@ function formatCurrentTable(e) {
       return notify("No table found at the cursor's position.", true);
     }
 
-    table.setBorderWidth(0.25);
+    // DocumentApp snaps fractional widths like 0.25pt to 0pt (removing borders).
+    // Set a visible 1pt light-grey baseline here, then refine to an exact 0.5pt
+    // faint border via the Docs REST API after saveAndClose().
+    table.setBorderWidth(1);
     table.setBorderColor('#cccccc');
+
+    // Locate this table's ordinal within its body section and active tab ID so
+    // the Docs REST API refinement targets the exact same table after saveAndClose().
+    let tableOrdinal = -1;
+    const tableParent = table.getParent();
+    if (tableParent && tableParent.getType() === DocumentApp.ElementType.BODY_SECTION) {
+      const tableChildIndex = tableParent.getChildIndex(table);
+      tableOrdinal = 0;
+      for (let idx = 0; idx < tableChildIndex; idx++) {
+        if (tableParent.getChild(idx).getType() === DocumentApp.ElementType.TABLE) {
+          tableOrdinal++;
+        }
+      }
+    }
+    const activeTabId = (typeof doc.getActiveTab === 'function' && doc.getActiveTab())
+      ? doc.getActiveTab().getId()
+      : null;
     const headerRow = table.getRow(0);
     // Loop through each cell in the header row
     for (var col = 0; col < headerRow.getNumCells(); col++) {
@@ -1055,9 +1075,15 @@ function formatCurrentTable(e) {
       }
     }
 
-    // Refresh the UI (optional, but helps visualize the changes immediately).
+    // Flush DocumentApp edits, then apply exact 0.5pt faint grey borders via Docs API.
+    const docId = doc.getId();
     doc.saveAndClose();
-    DocumentApp.openById(doc.getId()); // Reopen to refresh.
+    try {
+      setTableThinBordersViaDocsApi_(docId, activeTabId, tableOrdinal);
+    } catch (borderErr) {
+      console.warn("Docs API 0.5pt table border refinement failed (kept 1pt #cccccc): " + borderErr);
+    }
+    DocumentApp.openById(docId); // Reopen to refresh.
 
     Logger.log("Table formatting complete.");
     return notify("Table formatted.");
@@ -1065,6 +1091,71 @@ function formatCurrentTable(e) {
     Logger.log("Error formatting table: " + e.toString());
     return notify("Error formatting table: " + e.toString(), true);
   }
+}
+
+function findTabBodyContent_(tabs, targetTabId) {
+  if (!tabs) return null;
+  for (let i = 0; i < tabs.length; i++) {
+    const tab = tabs[i];
+    if (tab.tabProperties && tab.tabProperties.tabId === targetTabId) {
+      return tab.documentTab && tab.documentTab.body && tab.documentTab.body.content;
+    }
+    if (tab.childTabs && tab.childTabs.length > 0) {
+      const nested = findTabBodyContent_(tab.childTabs, targetTabId);
+      if (nested) return nested;
+    }
+  }
+  return null;
+}
+
+function setTableThinBordersViaDocsApi_(docId, activeTabId, tableOrdinal) {
+  if (tableOrdinal < 0) return;
+
+  const docJson = activeTabId
+    ? Docs.Documents.get(docId, { includeTabsContent: true })
+    : Docs.Documents.get(docId);
+
+  const content = (activeTabId && findTabBodyContent_(docJson.tabs, activeTabId))
+    || (docJson.body && docJson.body.content);
+  if (!content) return;
+
+  let seenTables = 0;
+  let tableStart = null;
+  for (let i = 0; i < content.length; i++) {
+    if (content[i].table) {
+      if (seenTables === tableOrdinal) {
+        tableStart = content[i].startIndex;
+        break;
+      }
+      seenTables++;
+    }
+  }
+  if (tableStart == null) return;
+
+  const faintBorder = {
+    dashStyle: 'SOLID',
+    width: { magnitude: 0.5, unit: 'PT' },
+    color: { color: { rgbColor: { red: 0.8, green: 0.8, blue: 0.8 } } } // #cccccc
+  };
+
+  const tableStartLocation = activeTabId
+    ? { index: tableStart, tabId: activeTabId }
+    : { index: tableStart };
+
+  Docs.Documents.batchUpdate({
+    requests: [{
+      updateTableCellStyle: {
+        tableStartLocation: tableStartLocation,
+        tableCellStyle: {
+          borderTop: faintBorder,
+          borderBottom: faintBorder,
+          borderLeft: faintBorder,
+          borderRight: faintBorder
+        },
+        fields: 'borderTop,borderBottom,borderLeft,borderRight'
+      }
+    }]
+  }, docId);
 }
 
 
